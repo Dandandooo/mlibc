@@ -4,6 +4,7 @@
 #include <bits/syscall.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <string.h>
+#include <sys/mman.h>
 #include "scnum.h"
 #include "io.h"
 #include "utils.hpp"
@@ -32,13 +33,13 @@ extern "C" void __rudra_mlibc_enter_thread(void *entry, void *user_arg, Tcb *tcb
 
 
 
-int bad_heap_alloc(size_t size, void ** pointer) {
-	// No memset: heap_base only grows, so these addresses have never been
-	// mapped, and the kernel hands out zeroed pages when they first fault in.
-	// Touching the range here would fault in every page up front.
-	static uintptr_t heap_base = 0xFFFFFFFFE0000000;
-	*pointer = (void *) heap_base;
-	heap_base += align_up(size, 4096);
+// Anonymous private memory from the kernel (SYSCALL_MMAP). Pages are zeroed
+// and only backed once touched. Kernel errors come back as -errno, and since
+// user addresses are negative as longs, only [-4095, -1] means failure.
+static int anon_map(size_t size, int prot, void ** pointer) {
+	long ret = syscall(SYSCALL_MMAP, nullptr, size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (ret < 0 && ret > -4096) return -ret;
+	*pointer = (void *) ret;
 	return 0;
 }
 
@@ -125,7 +126,8 @@ int Sysdeps<PrepareStack>::operator()(void ** stack, void * entry, void * user_a
 	} else {
 		if (*stack_size > default_stacksize)
 			*stack_size = default_stacksize;
-		bad_heap_alloc(*stack_size, stack_base);
+		if (int e = anon_map(*stack_size, PROT_READ | PROT_WRITE, stack_base); e)
+			return e;
 	}
 
 	uintptr_t sp = reinterpret_cast<uintptr_t>(*stack_base) + *stack_size;
@@ -194,20 +196,13 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-	bad_heap_alloc(size, pointer);
-	return 0;
-	// auto out = syscall(
-	//     SYS_MMAP, nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0
-	// );
-	// *pointer = (void *)out;
-	// if (*pointer == MAP_FAILED)
-	// 	return ENOMEM; // the syscall does not return a proper errno, so use ENOMEM
-	// return 0;
+	return anon_map(size, PROT_READ | PROT_WRITE, pointer);
 }
 
-int Sysdeps<AnonFree>::operator()(void *, unsigned long) {
-	return 0;
-} // no-op
+int Sysdeps<AnonFree>::operator()(void *pointer, unsigned long size) {
+	long ret = syscall(SYSCALL_MUNMAP, pointer, size);
+	return ret < 0 ? -ret : 0;
+}
 
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t * new_offset) {
 	unsigned long long pos;
@@ -301,11 +296,15 @@ int Sysdeps<Open>::operator()(const char * path, int flags, unsigned int mode, i
 	*fd = result;
 	return 0;
 }
-int Sysdeps<VmMap>::operator()(void *, size_t, int, int, int, off_t, void **) {
-	STUB();
+int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
+	long ret = syscall(SYSCALL_MMAP, hint, size, prot, flags, fd, offset);
+	if (ret < 0 && ret > -4096) return -ret;
+	*window = (void *) ret;
+	return 0;
 }
-int Sysdeps<VmUnmap>::operator()(void *, size_t) {
-	STUB();
+int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
+	long ret = syscall(SYSCALL_MUNMAP, pointer, size);
+	return ret < 0 ? -ret : 0;
 }
 // The kernel only has a since-boot clock, so every clockid reads it.
 int Sysdeps<ClockGet>::operator()(int, time_t *secs, long *nanos) {
