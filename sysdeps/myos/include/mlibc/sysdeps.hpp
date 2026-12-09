@@ -22,6 +22,7 @@ struct MyosSysdepTags :
 	Open,
 	VmMap,
 	VmUnmap,
+	Msync,
 	ClockGet,
 	Sleep,
 	Fork,

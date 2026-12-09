@@ -306,6 +306,11 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	long ret = syscall(SYSCALL_MUNMAP, pointer, size);
 	return ret < 0 ? -ret : 0;
 }
+int Sysdeps<Msync>::operator()(void *addr, size_t length, int flags) {
+	(void)flags; // the kernel always syncs synchronously
+	long ret = syscall(SYSCALL_MSYNC, addr, length);
+	return ret < 0 ? -ret : 0;
+}
 // The kernel only has a since-boot clock, so every clockid reads it.
 int Sysdeps<ClockGet>::operator()(int, time_t *secs, long *nanos) {
 	long ns = syscall(SYSCALL_CLOCKGET);
